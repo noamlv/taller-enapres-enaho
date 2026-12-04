@@ -236,6 +236,45 @@ display(Markdown(
     "encuesta compleja. La correlación describe asociación, no un mecanismo causal."))
 ```
 
+# Correlograma de las variables del hogar
+
+La matriz de correlaciones visual resume las asociaciones por pares entre las dos variables monetarias y el número de productos alimentarios obtenidos o consumidos. Se calcula con Pearson sobre los casos completos de las tres variables —los mismos que la tabla de casos disponibles— y se presenta como mapa de calor con escala fija de −1 a 1, de modo que las celdas sean comparables entre sí. La diagonal vale 1 por construcción.
+
+```{python}
+cols = ['compras_alimentos_15d', 'minimo_mensual', 'productos_alimentos']
+etiquetas = ['Compras alimentarias en 15 días', 'Monto mínimo mensual declarado', 'Productos alimentarios']
+cm = matriz[cols].corr()
+
+fig, ax = plt.subplots(figsize=(10, 7.2))
+im = ax.imshow(cm, vmin=-1, vmax=1, cmap='BrBG')
+ax.set_xticks(range(3))
+ax.set_xticklabels(etiquetas, rotation=15, ha='right', fontsize=9)
+ax.set_yticks(range(3))
+ax.set_yticklabels(etiquetas, fontsize=9)
+ax.set_title('Matriz de correlaciones de Pearson')
+for i in range(3):
+    for j in range(3):
+        ax.text(j, i, f'{cm.iloc[i, j]:.2f}', ha='center', va='center', fontsize=11,
+                color='white' if abs(cm.iloc[i, j]) > .6 else '#12345a')
+fig.colorbar(im, ax=ax, shrink=.7, label='Coeficiente de Pearson')
+nota = (f'ENAHO abril–junio de 2026. {len(matriz):,} casos completos de las tres variables, sin ponderar.\n'
+        'El conteo de productos no es un índice validado de calidad de dieta.')
+fig.text(.02, .012, nota, fontsize=9, color='#505b66', ha='left', va='bottom')
+fig.tight_layout(rect=(0, .07, 1, 1))
+fig.savefig('resultados/correlograma.png', dpi=180)
+plt.close(fig)
+display(Image(filename='resultados/correlograma.png'))
+
+display(Markdown(
+    f"El correlograma usa **{len(matriz):,} casos completos** de las tres variables. La celda entre "
+    f"Compras alimentarias en 15 días y Monto mínimo mensual declarado "
+    f"(r = {cm.loc['compras_alimentos_15d', 'minimo_mensual']:.2f}) reproduce el coeficiente de la tabla "
+    f"anterior. El número de productos alimentarios se asocia con las compras "
+    f"(r = {cm.loc['compras_alimentos_15d', 'productos_alimentos']:.2f}) y con el mínimo declarado "
+    f"(r = {cm.loc['minimo_mensual', 'productos_alimentos']:.2f}); ese conteo no es un índice validado "
+    "de calidad de dieta. Todas las asociaciones son descriptivas, sin ponderar y sin atribución causal."))
+```
+
 # Notas metodológicas
 
 - El Monto mínimo mensual declarado es una valoración del informante, no un ingreso observado. Las Compras alimentarias en 15 días no equivalen al gasto total del hogar, al consumo valorizado ni al agregado oficial de bienestar.
