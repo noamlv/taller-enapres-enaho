@@ -40,14 +40,20 @@ d = pd.read_csv('datos/enaho_economia_2026.csv', dtype={'conglomerado': str})
 LAB = {'compras_alimentos_15d': 'Compras alimentarias en 15 días',
        'minimo_mensual': 'Monto mínimo mensual declarado'}
 
-def tabla(df, titulo, nota, decimales=2, enteras=()):
+def tabla(df, titulo, nota, decimales=2, enteras=(), nombre=None):
     gt = GT(df).tab_header(title=titulo).tab_source_note(source_note=nota)
     numericas = [c for c in df.select_dtypes(include='number').columns if c not in enteras]
     if numericas:
         gt = gt.fmt_number(columns=numericas, decimals=decimales, locale='es')
     if enteras:
         gt = gt.fmt_number(columns=list(enteras), decimals=0, locale='es')
-    display(HTML(gt.opt_row_striping().as_raw_html()))
+    html = gt.opt_row_striping().as_raw_html()
+    if nombre:
+        salidas = Path('resultados')
+        salidas.mkdir(exist_ok=True)
+        df.to_csv(salidas / f'{nombre}.csv', index=False, encoding='utf-8-sig')
+        (salidas / f'{nombre}.html').write_text(html, encoding='utf-8')
+    display(HTML(html))
 ```
 
 # Estructura: hogares, meses y área
@@ -191,6 +197,44 @@ display(Markdown(
 ```
 
 La concentración de hogares en valores bajos y la cola hacia la derecha describen la forma de la distribución conjunta. Las dos variables tienen períodos distintos —mensual declarado frente a compras de 15 días— y se indican en cada eje. Una asociación visible en el gráfico no identifica un mecanismo causal ni sustituye el examen de los coeficientes de correlación.
+
+# Correlación entre las variables monetarias
+
+Pearson resume la asociación lineal entre dos variables numéricas; Spearman resume la asociación monótona por rangos, menos sensible a observaciones extremos y a formas no lineales. Ambos se calculan con `scipy.stats` sobre los mismos pares válidos del diagrama de dispersión: el `dropna` de las dos variables monetarias. La tabla se presenta con `great_tables.GT` y se exporta a `resultados/correlacion.csv` y `resultados/correlacion.html`; el valor p clásico se muestra en notación científica cuando es pequeño.
+
+```{python}
+from scipy import stats
+
+x = disp.minimo_mensual
+y = disp.compras_alimentos_15d
+pear = stats.pearsonr(x, y)
+spear = stats.spearmanr(x, y)
+
+def fmt_p(p):
+    return f'{p:.3e}' if p < 1e-3 else f'{p:.4f}'
+
+correlacion = pd.DataFrame([
+    {'Método': 'Pearson (asociación lineal)', 'Coeficiente': pear.statistic,
+     'Pares válidos': len(disp), 'p clásico': fmt_p(pear.pvalue)},
+    {'Método': 'Spearman (asociación monótona por rangos)', 'Coeficiente': spear.statistic,
+     'Pares válidos': len(disp), 'p clásico': fmt_p(spear.pvalue)},
+])
+tabla(correlacion, 'Asociación entre el mínimo declarado y las compras alimentarias',
+      'ENAHO abril–junio de 2026. Mismos pares válidos que el diagrama de dispersión. '
+      'Pruebas clásicas sin ajuste por el diseño muestral: el valor p no sostiene inferencia poblacional.',
+      decimales=4, enteras=['Pares válidos'], nombre='correlacion')
+
+display(Markdown(
+    f"Ambos coeficientes son **positivos**: a mayor Monto mínimo mensual declarado, mayores "
+    f"Compras alimentarias en 15 días. Pearson r = **{pear.statistic:.3f}** describe una asociación "
+    f"lineal de magnitud moderada; Spearman rho = **{spear.statistic:.3f}** describe una asociación "
+    "monótona por rangos algo más fuerte. Esto es coherente con el gráfico: la nube de puntos asciende, "
+    "pero con dispersión creciente y una cola derecha que alejan la relación de una recta estricta; "
+    "por eso el coeficiente de rangos supera al lineal. Los valores p clásicos, en notación científica, "
+    "indican que bajo el modelo clásico de muestreo simple una asociación así difícilmente aparecería "
+    "por azar; sin ponderación ni ajuste por conglomeración no sostienen inferencia poblacional de una "
+    "encuesta compleja. La correlación describe asociación, no un mecanismo causal."))
+```
 
 # Notas metodológicas
 
