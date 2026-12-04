@@ -275,6 +275,92 @@ display(Markdown(
     "de calidad de dieta. Todas las asociaciones son descriptivas, sin ponderar y sin atribución causal."))
 ```
 
+# Diferencia de medias urbano–rural con Welch
+
+La prueba de Welch contrasta la igualdad de dos medias sin exigir varianzas iguales. Se seleccionan los casos con Compras alimentarias en 15 días y área válidas, **sin exigir el Monto mínimo mensual declarado**: por eso la muestra de este contraste difiere de la de correlación y regresión. El orden de la diferencia es **urbano menos rural**, en soles por 15 días. El intervalo de la diferencia proviene del propio contraste (`confidence_interval`); los intervalos de cada media se calculan aparte en la sección siguiente y no deben mezclarse con este.
+
+```{python}
+comp = d.dropna(subset=['compras_alimentos_15d', 'area'])
+urbano = comp.loc[comp.area.eq('Urbano'), 'compras_alimentos_15d']
+rural = comp.loc[comp.area.eq('Rural'), 'compras_alimentos_15d']
+
+resumen = pd.DataFrame([
+    {'Área': name, 'n': len(g), 'Media (S/)': g.mean(), 'Mediana (S/)': g.median(),
+     'Desviación estándar (S/)': g.std(ddof=1)}
+    for name, g in [('Urbano', urbano), ('Rural', rural)]
+])
+tabla(resumen, 'Compras alimentarias en 15 días por área',
+      'Casos con compras y área válidas; no se exige el mínimo mensual. Sin ponderar.',
+      enteras=['n'], nombre='welch_medias')
+
+welch_res = stats.ttest_ind(urbano, rural, equal_var=False, alternative='two-sided')
+ci = welch_res.confidence_interval(confidence_level=.95)
+contraste = pd.DataFrame([{
+    'Contraste': 'Urbano menos rural',
+    'Diferencia (S/)': urbano.mean() - rural.mean(),
+    'IC 95 % inferior (S/)': ci.low,
+    'IC 95 % superior (S/)': ci.high,
+    't Welch': welch_res.statistic,
+    'gl': welch_res.df,
+    'p clásico': fmt_p(welch_res.pvalue),
+}])
+tabla(contraste, 'Diferencia de medias con Welch (bilateral)',
+      'ENAHO abril–junio de 2026. No requiere igualdad de varianzas. '
+      'Ejercicio clásico sin ajuste por el diseño muestral.',
+      nombre='welch_contraste')
+
+display(Markdown(
+    f"Con **{len(comp):,} casos disponibles** ({len(urbano):,} urbanos y {len(rural):,} rurales), la media "
+    f"observada es **S/ {urbano.mean():.1f}** en el área urbana y **S/ {rural.mean():.1f}** en la rural. "
+    f"La diferencia urbano − rural es **S/ {urbano.mean() - rural.mean():.1f}** por 15 días, con IC del 95 % "
+    f"[{ci.low:.1f}, {ci.high:.1f}], t = {welch_res.statistic:.2f}, gl = {welch_res.df:.1f} y "
+    f"p clásico = {fmt_p(welch_res.pvalue)}. Son medias del archivo, no estimaciones oficiales de gasto. "
+    "La diferencia no demuestra que residir en un área cause un determinado nivel de compras: composición "
+    "del hogar, precios y otras condiciones podrían intervenir."))
+```
+
+# Medias por área con intervalos t
+
+Cada media tiene su propio intervalo t del 95 %, con grados de libertad n−1 y error estándar s/√n, calculado con `scipy.stats.t.interval`. Estos intervalos describen la precisión de cada media grupal; son objetos distintos del intervalo de la diferencia urbano − rural del contraste de Welch, que usa los grados de libertad de Welch y la variabilidad conjunta de ambos grupos.
+
+```{python}
+import numpy as np
+
+intervalos = []
+for name, g in [('Urbano', urbano), ('Rural', rural)]:
+    n = len(g)
+    se = g.std(ddof=1) / np.sqrt(n)
+    lo, hi = stats.t.interval(.95, df=n - 1, loc=g.mean(), scale=se)
+    intervalos.append({'Área': name, 'n': n, 'Media (S/)': g.mean(),
+                       'IC inferior (S/)': lo, 'IC superior (S/)': hi})
+intervalos = pd.DataFrame(intervalos)
+tabla(intervalos, 'Media e intervalo t del 95 % por área',
+      'IC clásicos de cada media (gl = n−1, error estándar s/√n), sin ponderar. '
+      'Independientes del intervalo de la diferencia de Welch.',
+      enteras=['n'], nombre='medias_intervalos')
+
+fig, ax = plt.subplots(figsize=(8.7, 4.7))
+for i, row in intervalos.iterrows():
+    ax.errorbar(row['Media (S/)'], i,
+                xerr=[[row['Media (S/)'] - row['IC inferior (S/)']],
+                      [row['IC superior (S/)'] - row['Media (S/)']]],
+                fmt='o', color=['#187f83', '#d69a35'][i], capsize=5, markersize=8)
+    ax.annotate(f"S/ {row['Media (S/)']:.1f}", (row['Media (S/)'], i),
+                xytext=(0, 14), textcoords='offset points', ha='center')
+ax.set_yticks([0, 1])
+ax.set_yticklabels(intervalos['Área'])
+ax.set_ylim(-.6, 1.6)
+ax.set_xlabel('Compras alimentarias en 15 días (S/): media e IC t del 95 %')
+ax.set_title('Medias por área con intervalos de la media')
+nota = ('ENAHO abril–junio de 2026. IC t clásicos del 95 % de cada media, sin ponderar.\n'
+        'No confundir con el intervalo de la diferencia urbano − rural del contraste de Welch.')
+fig.text(.02, .012, nota, fontsize=9, color='#505b66', ha='left', va='bottom')
+fig.tight_layout(rect=(0, .07, 1, 1))
+fig.savefig('resultados/medias_por_area.png', dpi=180)
+plt.close(fig)
+display(Image(filename='resultados/medias_por_area.png'))
+```
+
 # Notas metodológicas
 
 - El Monto mínimo mensual declarado es una valoración del informante, no un ingreso observado. Las Compras alimentarias en 15 días no equivalen al gasto total del hogar, al consumo valorizado ni al agregado oficial de bienestar.
