@@ -12,6 +12,10 @@ resultados/
 *.html
 *.docx
 
+# Sitio de GitHub Pages (HTML publicado)
+!docs/
+!docs/*.html
+
 # Quarto
 .quarto/
 *_cache/
