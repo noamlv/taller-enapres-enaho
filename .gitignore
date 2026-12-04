@@ -10,6 +10,7 @@ __pycache__/
 # Salidas regenerables (python analisis_taller.py / quarto render)
 resultados/
 *.html
+*.docx
 
 # Quarto
 .quarto/
