@@ -1,0 +1,213 @@
+---
+title: "Práctica Sesión 2 · Compras alimentarias y necesidad económica del hogar"
+subtitle: "Taller Data Mining y uso de IA para la búsqueda y análisis de información · MGPP PUCP 2026-2"
+author: "Noam López Villanes"
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    theme: cosmo
+jupyter: python3
+execute:
+  warning: false
+---
+
+Este informe reúne el análisis comprobado de la Sesión 2 sobre el extracto de ENAHO de abril–junio de 2026 (7 801 hogares, módulo 601 y cuestionario 01B2). Las dos variables monetarias tienen períodos distintos y no deben confundirse: el **Monto mínimo mensual declarado** es una apreciación mensual del informante sobre lo que el hogar necesita para vivir (no un ingreso observado), mientras que las **Compras alimentarias en 15 días** suman los montos de compra del módulo 601 en productos detallados (no equivalen al gasto total, al consumo valorizado ni al indicador oficial de bienestar). Las pruebas y la regresión son ejercicios clásicos sin ajuste por el diseño muestral: sus resultados describen asociaciones en estos registros, no efectos causales ni estimaciones poblacionales oficiales.
+
+Las tablas y figuras provienen de las salidas verificadas en `../resultados/`, generadas por `validacion_enaho.qmd`; las rutas de este documento son relativas a su carpeta `practica_s2/`.
+
+# Casos por análisis
+
+```{python}
+from pathlib import Path
+import pandas as pd
+from IPython.display import display, HTML, Markdown, Image
+from great_tables import GT
+
+DATOS = Path('../datos')
+SAL = Path('../resultados')
+
+def ver_tabla(nombre):
+    display(HTML((SAL / f'{nombre}.html').read_text(encoding='utf-8')))
+def ver_grafico(nombre):
+    display(Image(filename=str(SAL / f'{nombre}.png')))
+def leer(nombre):
+    return pd.read_csv(SAL / f'{nombre}.csv')
+def tabla(df, titulo, nota, decimales=2, enteras=()):
+    gt = GT(df).tab_header(title=titulo).tab_source_note(source_note=nota)
+    num = [c for c in df.select_dtypes(include='number').columns if c not in enteras]
+    if num:
+        gt = gt.fmt_number(columns=num, decimals=decimales, locale='es')
+    if enteras:
+        gt = gt.fmt_number(columns=list(enteras), decimals=0, locale='es')
+    display(HTML(gt.opt_row_striping().as_raw_html()))
+
+d = pd.read_csv(DATOS / 'enaho_economia_2026.csv', dtype={'conglomerado': str})
+casos = pd.DataFrame([
+    {'Análisis': 'Correlación y dispersión',
+     'Variables requeridas': 'Compras alimentarias en 15 días + Monto mínimo mensual declarado',
+     'Casos': len(d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual']))},
+    {'Análisis': 'Correlograma de tres variables',
+     'Variables requeridas': 'Las anteriores + productos_alimentos',
+     'Casos': len(d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual', 'productos_alimentos']))},
+    {'Análisis': 'Welch y medias por área',
+     'Variables requeridas': 'Compras alimentarias en 15 días + area',
+     'Casos': len(d.dropna(subset=['compras_alimentos_15d', 'area']))},
+    {'Análisis': 'Regresión OLS y diagnósticos',
+     'Variables requeridas': 'Compras + mínimo + area + mes',
+     'Casos': len(d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual', 'area', 'mes']))},
+])
+tabla(casos, 'Casos disponibles por análisis',
+      f'Archivo de {len(d):,} hogares. Se usan casos disponibles por análisis y casos completos para la '
+      'regresión; las cantidades cambian porque los requisitos de variables difieren.',
+      enteras=['Casos'])
+```
+
+# Correlación y dispersión
+
+```{python}
+ver_tabla('correlacion')
+ver_grafico('dispersion')
+corr = leer('correlacion')
+display(Markdown(
+    f"Sobre los mismos pares válidos de la dispersión, Pearson r = "
+    f"**{corr.loc[corr.Método.str.startswith('Pearson'), 'Coeficiente'].iloc[0]:.3f}** (asociación lineal "
+    f"moderada, positiva) y Spearman rho = "
+    f"**{corr.loc[corr.Método.str.startswith('Spearman'), 'Coeficiente'].iloc[0]:.3f}** (asociación monótona "
+    "por rangos algo más fuerte). El gráfico muestra una nube que asciende con dispersión creciente y cola "
+    "derecha: la relación es monótona pero no estrictamente lineal. Los valores p clásicos, en notación "
+    "científica, no sostienen inferencia poblacional de una encuesta compleja ni identifican un mecanismo causal."))
+```
+
+# Diferencia de medias urbano–rural
+
+```{python}
+ver_tabla('welch_medias')
+ver_tabla('welch_contraste')
+ver_grafico('medias_por_area')
+wel = leer('welch_contraste').iloc[0]
+display(Markdown(
+    f"Con casos de compras y área válidas (sin exigir mínimo mensual), la diferencia urbano − rural es "
+    f"**S/ {wel['Diferencia (S/)']:.1f}** por 15 días, IC 95 % [{wel['IC 95 % inferior (S/)']:.1f}, "
+    f"{wel['IC 95 % superior (S/)']:.1f}], gl = {wel['gl']:.1f} y p clásico = {wel['p clásico']}. "
+    "Los intervalos horizontales del gráfico corresponden a cada media (gl = n−1); son objetos distintos del "
+    "intervalo de la diferencia de Welch. La diferencia no demuestra que residir en un área cause un "
+    "determinado nivel de compras: composición del hogar, precios y otras condiciones podrían intervenir."))
+```
+
+# Regresión lineal múltiple
+
+```{python}
+ver_tabla('regresion_ajuste')
+ver_tabla('regresion')
+ver_grafico('coeficientes')
+aj = leer('regresion_ajuste').iloc[0]
+reg = leer('regresion')
+bmin = reg[reg['Término'].str.startswith('S/ 1 000')].iloc[0]
+display(Markdown(
+    f"El OLS con errores estándar HC3 usa **{aj['n']:,} casos completos** (R² = **{aj['R²']:.3f}**). "
+    f"S/ 1 000 adicionales de Monto mínimo mensual declarado se asocian con **S/ {bmin['Coeficiente (S/)']:.1f}** "
+    f"adicionales de Compras alimentarias en 15 días, a igual área y mes (IC 95 % "
+    f"[{bmin['IC inferior (S/)']:.1f}, {bmin['IC superior (S/)']:.1f}]). En el gráfico de coeficientes, la línea "
+    "vertical marca el cero: los intervalos del mínimo y del área no lo cruzan. Las asociaciones son "
+    "condicionales a los predictores incluidos; no equivalen a efectos causales ni a capacidad predictiva "
+    "en nuevos datos."))
+```
+
+# Observación del diagnóstico
+
+```{python}
+ver_tabla('vif')
+ver_tabla('revision')
+rev = leer('revision').set_index('Revisión')['Resultado']
+display(Markdown(
+    f"**Observación.** El diagnóstico (residuos frente al ajuste y Q–Q, disponibles en "
+    f"`resultados/diagnosticos.png` y en `validacion_enaho.qmd`) muestra dispersión que crece con el valor "
+    f"ajustado y colas pesadas a la derecha, señales coherentes con RESET ({rev['Forma funcional (RESET, término cuadrático)']}) "
+    f"y Koenker–Breusch–Pagan ({rev['Varianza no constante (Koenker–Breusch–Pagan)']}). HC3 protege los errores "
+    "estándar frente a la heterocedasticidad, pero no corrige la forma funcional ni la dependencia entre hogares "
+    "del mismo conglomerado. Los VIF bajos descartan colinealidad problemática. El caso de mayor distancia de "
+    f"Cook ({rev['Mayor distancia de Cook']}) no se elimina automáticamente: es un hogar válido, y al reestimar sin él "
+    f"el coeficiente del mínimo apenas cambia ({rev['Coeficiente del mínimo mensual sin el caso más influyente']}); "
+    "la influencia no es un error de medición y excluirlo por conveniencia sesgaría la muestra. La autocorrelación "
+    "no se evalúa porque cada fila es un hogar distinto, no una serie de tiempo."))
+```
+
+# Prompts usados
+
+Registro de las instrucciones que produjeron cada pieza del análisis, tal como se entregaron a OpenCode.
+
+**Dispersión.**
+
+```text
+Usa pandas.DataFrame.dropna sobre las dos variables monetarias. Con matplotlib.pyplot y ax.scatter,
+coloca el Monto mínimo mensual declarado en X y las Compras alimentarias en 15 días en Y. Usa
+puntos pequeños y transparencia para ver la concentración. Puedes distinguir áreas por color, sin separar
+el cálculo principal. No recortes extremos para mejorar la apariencia. Guarda dispersion.
+```
+
+**Correlación.**
+
+```text
+Usa los mismos pares válidos que en la dispersión. Calcula scipy.stats.pearsonr(x, y) para asociación
+lineal y scipy.stats.spearmanr(x, y) para asociación monótona por rangos. Presenta con great_tables.GT
+el método, el coeficiente, el número de pares y el valor p clásico, en notación científica cuando sea
+pequeño. Exporta CSV y HTML. Interpreta signo y magnitud junto con el gráfico.
+```
+
+**Correlograma.**
+
+```text
+genera una matriz de correlaciones visual o un correlograma
+```
+
+**Welch y medias con intervalos.**
+
+```text
+4. Comparar medias urbanas y rurales con Welch
+Selecciona casos con compras alimentarias y área válidas, sin exigir mínimo mensual. Con pandas,
+forma los vectores urbano y rural y resume n, media, mediana y desviación estándar por grupo. Ejecuta
+scipy.stats.ttest_ind(urbano, rural, equal_var=False, alternative="two-sided"). Reporta urbano menos
+rural en soles por 15 días, grados de libertad, valor p y el intervalo del 95 % de la diferencia con
+resultado.confidence_interval(confidence_level=.95). Presenta una tabla con great_tables.GT.
+5. Graficar las medias y sus intervalos
+Con los casos del contraste anterior, calcula el intervalo t del 95 % para cada media con
+scipy.stats.t.interval, grados de libertad n−1 y error estándar s/√n. Usa matplotlib Axes.errorbar para
+poner un punto por área y su intervalo horizontal, con etiquetas en soles por 15 días. Guarda
+medias_por_area.png. Mantén separado el intervalo de la diferencia que calculaste con Welch.
+```
+
+**Regresión, diagnósticos e integración.**
+
+```text
+6. Ajustar la regresión lineal múltiple
+Con pandas, conserva casos completos en compras_alimentos_15d, minimo_mensual, area y mes. Crea
+minimo_miles = minimo_mensual / 1000 y urbano = 1 para Urbano y 0 para Rural. Con
+statsmodels.formula.api.ols, ajusta compras_alimentos_15d ~ minimo_miles + urbano + C(mes,
+Treatment(reference=4)). Usa fit(cov_type="HC3", use_t=False). Reporta n, R², coeficientes e IC 95 %
+con etiquetas en español en una tabla de Great Tables. Grafica con matplotlib Axes.errorbar los
+coeficientes del mínimo mensual y del área con sus intervalos y una línea en cero.
+7. Revisar supuestos e influencia
+Usa fit.resid y fit.fittedvalues para graficar residuos frente al ajuste con ax.hexbin y una línea en cero.
+Describe curvatura y cambios de dispersión. Usa statsmodels.api.qqplot para mirar las colas. Con
+statsmodels.stats.outliers_influence.variance_inflation_factor calcula VIF sobre fit.model.exog por
+columna, sin reportar la constante. Con fit.get_influence().cooks_distance[0] identifica el caso más
+influyente y comenta por qué no se elimina automáticamente. Si se solicita, complementa con
+linear_reset y het_breuschpagan de statsmodels.stats.diagnostic.
+8. Integrar y verificar el informe
+Reúne en practica_s2/informe_s2.qmd el análisis ya comprobado, con motor Jupyter y rutas relativas
+correctas. Incluye tablas de correlación, Welch y regresión con Great Tables. Agrega tres figuras:
+dispersión, medias con intervalos y coeficientes con intervalos. Añade una observación del diagnóstico,
+la cantidad de casos por análisis y el prompt usado. Distingue montos mensuales de compras de 15 días
+y evita conclusiones causales o poblacionales. Ejecuta quarto render practica_s2/informe_s2.qmd con
+el entorno activo y revisa la salida.
+```
+
+# Limitaciones y reproducción
+
+- Los montos mensuales declarados y las compras de 15 días tienen períodos y naturalezas distintas; cada eje y tabla lo indica. Ninguna conclusión es causal ni poblacional: los ejercicios no incorporan ponderación ni ajuste por conglomeración o estratificación.
+- El modelo principal conserva todos sus casos completos; el caso de mayor Cook se reporta solo como comparación de sensibilidad.
+- Para regenerar las salidas: `quarto render validacion_enaho.qmd` desde la carpeta del proyecto (produce `resultados/`), y luego `quarto render practica_s2/informe_s2.qmd`. Las dependencias están en `requirements.txt`; el diccionario documenta la construcción de las variables.
