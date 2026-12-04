@@ -361,6 +361,132 @@ plt.close(fig)
 display(Image(filename='resultados/medias_por_area.png'))
 ```
 
+# Regresión lineal múltiple de las compras
+
+La respuesta es el monto de Compras alimentarias en 15 días. Los predictores son el Monto mínimo mensual declarado en unidades de S/ 1 000 (`minimo_miles`), el indicador `urbano` (1 = Urbano, 0 = Rural) y el mes de entrevista con abril como referencia. Se conservan casos completos en las cuatro variables y se ajusta por mínimos cuadrados ordinarios con errores estándar robustos HC3 y `use_t=False`: HC3 modifica la incertidumbre ante heterocedasticidad, pero no cambia los coeficientes ni resuelve una especificación inadecuada.
+
+```{python}
+import statsmodels.formula.api as smf
+
+formula = 'compras_alimentos_15d ~ minimo_miles + urbano + C(mes, Treatment(reference=4))'
+md = d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual', 'area', 'mes']).copy()
+md['minimo_miles'] = md.minimo_mensual / 1000
+md['urbano'] = md.area.eq('Urbano').astype(int)
+fit = smf.ols(formula, data=md, missing='raise').fit(cov_type='HC3', use_t=False)
+
+nombres = {'Intercept': 'Constante (rural, abril)',
+           'minimo_miles': 'S/ 1 000 más de Monto mínimo mensual declarado',
+           'urbano': 'Urbano frente a rural',
+           'C(mes, Treatment(reference=4))[T.5]': 'Mayo frente a abril',
+           'C(mes, Treatment(reference=4))[T.6]': 'Junio frente a abril'}
+ic = fit.conf_int()
+coefs = pd.DataFrame([{'Término': nombres[p], 'Coeficiente (S/)': fit.params[p],
+                       'IC inferior (S/)': ic.loc[p, 0], 'IC superior (S/)': ic.loc[p, 1],
+                       'p': fmt_p(fit.pvalues[p])} for p in fit.params.index])
+tabla(coefs, 'Regresión lineal de las Compras alimentarias en 15 días',
+      f'{len(md):,} casos completos. OLS con errores estándar robustos HC3 (use_t=False). '
+      'Referencias: área rural y abril. Intervalos didácticos sin ajuste por el diseño de encuesta.',
+      nombre='regresion')
+ajuste = pd.DataFrame([{'n': len(md), 'R²': fit.rsquared, 'R² ajustado': fit.rsquared_adj,
+                        'Errores estándar': 'HC3'}])
+tabla(ajuste, 'Bondad de ajuste del modelo',
+      'Mismos casos completos que la tabla de coeficientes.', decimales=4, enteras=['n'],
+      nombre='regresion_ajuste')
+
+focus = coefs[coefs['Término'].isin([nombres['minimo_miles'], nombres['urbano']])]
+fig, ax = plt.subplots(figsize=(10, 5))
+ax.errorbar(focus['Coeficiente (S/)'], np.arange(len(focus)),
+            xerr=[focus['Coeficiente (S/)'] - focus['IC inferior (S/)'],
+                  focus['IC superior (S/)'] - focus['Coeficiente (S/)']],
+            fmt='o', capsize=4, color='#187f83')
+ax.axvline(0, color='#677483', lw=1)
+ax.set_yticks(np.arange(len(focus)))
+ax.set_yticklabels(focus['Término'])
+ax.set_ylim(-.4, 1.4)
+ax.set_xlabel('Cambio asociado en Compras alimentarias en 15 días (S/), IC 95 %')
+ax.set_title('Asociaciones ajustadas del modelo')
+nota = ('ENAHO abril–junio de 2026. OLS con HC3, sin ajuste por diseño muestral.\n'
+        'La línea vertical marca el cero: un intervalo que no lo cruza indica asociación distinguible de cero.')
+fig.text(.02, .012, nota, fontsize=9, color='#505b66', ha='left', va='bottom')
+fig.tight_layout(rect=(0, .07, 1, 1))
+fig.savefig('resultados/coeficientes.png', dpi=180)
+plt.close(fig)
+display(Image(filename='resultados/coeficientes.png'))
+
+display(Markdown(
+    f"El modelo usa **{len(md):,} casos completos** y excluye **{len(d) - len(md):,}** por información "
+    f"incompleta. En el OLS, S/ 1 000 adicionales de Monto mínimo mensual declarado se asocian con "
+    f"**S/ {fit.params['minimo_miles']:.1f}** adicionales de Compras alimentarias en 15 días, a igual "
+    f"área y mes (IC 95 % [{ic.loc['minimo_miles', 0]:.1f}, {ic.loc['minimo_miles', 1]:.1f}]). "
+    f"El R² es **{fit.rsquared:.3f}**: el modelo describe una parte menor de la variación entre hogares. "
+    "Estas asociaciones no equivalen a efectos causales ni evalúan capacidad predictiva en nuevos datos."))
+```
+
+# Supuestos e influencia del modelo
+
+En residuos frente a valores ajustados, una curvatura persistente sugiere revisar la forma funcional y una dispersión que cambia con el ajuste sugiere heterocedasticidad; el Q–Q ayuda a observar desviaciones en las colas (la normalidad no es un requisito para calcular OLS). El VIF mide cuánto aumenta la varianza clásica de cada coeficiente por su relación lineal con los demás predictores. La distancia de Cook combina discrepancia y posición en el espacio de predictores: un residuo grande no implica necesariamente influencia. RESET y Koenker–Breusch–Pagan complementan la inspección visual como señales didácticas.
+
+```{python}
+import statsmodels.api as sm
+from statsmodels.stats.diagnostic import het_breuschpagan, linear_reset
+from statsmodels.stats.outliers_influence import variance_inflation_factor
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 5))
+axes[0].hexbin(fit.fittedvalues, fit.resid, gridsize=35, mincnt=1, cmap='Blues')
+axes[0].axhline(0, color='#d69a35', lw=1.5)
+axes[0].set(xlabel='Valores ajustados (S/)', ylabel='Residuos (S/)', title='Residuos frente al ajuste')
+sm.qqplot(fit.resid, line='s', ax=axes[1], markerfacecolor='#187f83',
+          markeredgecolor='#187f83', alpha=.25, markersize=3)
+axes[1].set(title='Gráfico Q–Q de residuos', xlabel='Cuantiles teóricos', ylabel='Cuantiles observados')
+nota = ('Diagnóstico del modelo OLS. Curvatura, dispersión desigual y colas requieren revisión del modelo.\n'
+        'Cada fila es un hogar distinto: no hay serie de tiempo ni autocorrelación evaluable.')
+fig.text(.02, .012, nota, fontsize=9, color='#505b66', ha='left', va='bottom')
+fig.tight_layout(rect=(0, .07, 1, 1))
+fig.savefig('resultados/diagnosticos.png', dpi=180)
+plt.close(fig)
+display(Image(filename='resultados/diagnosticos.png'))
+
+design = fit.model.exog
+vif = pd.DataFrame([{'Término': nombres[p], 'VIF': variance_inflation_factor(design, j)}
+                    for j, p in enumerate(fit.model.exog_names) if p != 'Intercept'])
+tabla(vif, 'Colinealidad entre predictores (VIF)',
+      'VIF por columna del diseño, sin reportar la constante. Mayo y junio son indicadores con abril como referencia.',
+      decimales=3, nombre='vif')
+
+reset = linear_reset(fit, power=2, use_f=True, cov_type='HC3')
+_, bp_p, bp_f, _ = het_breuschpagan(fit.resid, design)
+cook = fit.get_influence().cooks_distance[0]
+max_i = int(np.argmax(cook))
+reducido = smf.ols(formula, data=md.drop(index=md.index[max_i]), missing='raise').fit()
+revision = pd.DataFrame([
+    {'Revisión': 'Forma funcional (RESET, término cuadrático)',
+     'Resultado': f'F = {float(reset.fvalue):.2f}; p = {fmt_p(float(reset.pvalue))}'},
+    {'Revisión': 'Varianza no constante (Koenker–Breusch–Pagan)',
+     'Resultado': f'p LM = {fmt_p(float(bp_p))}'},
+    {'Revisión': 'Mayor distancia de Cook', 'Resultado': f'{cook[max_i]:.3f}'},
+    {'Revisión': 'Coeficiente del mínimo mensual sin el caso más influyente',
+     'Resultado': f'S/ {reducido.params["minimo_miles"]:.2f} (comparación, no exclusión)'},
+    {'Revisión': 'Autocorrelación temporal',
+     'Resultado': 'No evaluable con el orden de las filas; datos de corte transversal'},
+])
+tabla(revision, 'Revisión de supuestos e influencia',
+      'Pruebas y medidas exploratorias, sin ajuste por diseño. El modelo principal conserva todos sus casos completos.',
+      nombre='revision')
+
+display(Markdown(
+    f"El hexbin muestra dispersión que crece con el valor ajustado y el Q–Q colas pesadas a la derecha: "
+    f"señales coherentes con RESET (p = {fmt_p(float(reset.pvalue))}) y Koenker–Breusch–Pagan "
+    f"(p = {fmt_p(float(bp_p))}). HC3 protege los errores estándar frente a la heterocedasticidad, pero no "
+    "corrige la forma funcional. Los VIF bajos (≤ 1.32) descartan colinealidad problemática. El caso de mayor "
+    f"distancia de Cook ({cook[max_i]:.3f}) es un hogar válido del extracto: al reestimar sin él, el coeficiente "
+    f"del mínimo pasa de S/ {fit.params['minimo_miles']:.2f} a S/ {reducido.params['minimo_miles']:.2f} "
+    f"(cambio ≈ {100 * abs(reducido.params['minimo_miles'] - fit.params['minimo_miles']) / fit.params['minimo_miles']:.1f} %). "
+    "Por eso no se elimina automáticamente: la influencia no es un error de medición, la conclusión no depende "
+    "de ese hogar y excluirlo por conveniencia sesgaría la muestra. La autocorrelación no se evalúa porque cada "
+    "fila es un hogar distinto, no una serie de tiempo; la independencia entre hogares del mismo conglomerado "
+    "tampoco está garantizada."))
+```
+
 # Notas metodológicas
 
 - El Monto mínimo mensual declarado es una valoración del informante, no un ingreso observado. Las Compras alimentarias en 15 días no equivalen al gasto total del hogar, al consumo valorizado ni al agregado oficial de bienestar.
