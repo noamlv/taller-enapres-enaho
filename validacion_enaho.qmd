@@ -30,7 +30,7 @@ Antes de estimar cualquier cantidad conviene verificar la estructura y la calida
 ```{python}
 from pathlib import Path
 import pandas as pd
-from IPython.display import display, HTML, Markdown
+from IPython.display import display, HTML, Markdown, Image
 from great_tables import GT
 
 diccionario = Path('datos/diccionario_taller.md').read_text(encoding='utf-8')
@@ -153,6 +153,44 @@ display(Markdown(
     f"{int(welch.area.eq('Rural').sum()):,} rurales. Ningún faltante fue reemplazado por cero "
     "y ningún monto válido fue eliminado."))
 ```
+
+# Dispersión de las variables monetarias
+
+El diagrama de dispersión permite examinar forma, concentración y observaciones extremas antes de interpretar cualquier coeficiente. Se aplican `dropna` a las dos variables monetarias y se grafica el Monto mínimo mensual declarado en el eje X frente a las Compras alimentarias en 15 días en el eje Y. Los puntos son pequeños y semitransparentes para que la concentración de hogares sea visible; el color distingue el área de residencia, pero el cálculo principal usa todos los casos completos en conjunto. No se recortan extremos para mejorar la apariencia: los ejes muestran el rango completo observado.
+
+```{python}
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+
+disp = d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual'])
+
+fig, ax = plt.subplots(figsize=(9.5, 5.8))
+for area, color in [('Rural', '#d69a35'), ('Urbano', '#187f83')]:
+    g = disp[disp.area.eq(area)]
+    ax.scatter(g.minimo_mensual, g.compras_alimentos_15d,
+               s=9, alpha=.25, color=color, label=area, rasterized=True)
+ax.set(xlabel='Monto mínimo mensual declarado (S/)',
+       ylabel='Compras alimentarias en 15 días (S/)',
+       title='Dos dimensiones de la economía del hogar')
+ax.legend(frameon=False)
+nota = ('ENAHO abril–junio de 2026. Casos completos de las dos variables monetarias, sin ponderar.\n'
+        'El color solo distingue el área; se conservan todos los valores extremos.')
+fig.text(.02, .012, nota, fontsize=9, color='#505b66', ha='left', va='bottom')
+fig.tight_layout(rect=(0, .07, 1, 1))
+Path('resultados').mkdir(exist_ok=True)
+fig.savefig('resultados/dispersion.png', dpi=180)
+plt.close(fig)
+display(Image(filename='resultados/dispersion.png'))
+
+display(Markdown(
+    f"El gráfico usa **{len(disp):,} hogares** con ambas variables monetarias completas. "
+    f"No se recortaron extremos: el rango completo llega hasta S/ {disp.minimo_mensual.max():,.0f} "
+    f"en el Monto mínimo mensual declarado y S/ {disp.compras_alimentos_15d.max():,.1f} "
+    "en las Compras alimentarias en 15 días."))
+```
+
+La concentración de hogares en valores bajos y la cola hacia la derecha describen la forma de la distribución conjunta. Las dos variables tienen períodos distintos —mensual declarado frente a compras de 15 días— y se indican en cada eje. Una asociación visible en el gráfico no identifica un mecanismo causal ni sustituye el examen de los coeficientes de correlación.
 
 # Notas metodológicas
 
