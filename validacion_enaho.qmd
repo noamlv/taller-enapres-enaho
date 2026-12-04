@@ -1,0 +1,167 @@
+---
+title: "Validación de la base ENAHO abril–junio de 2026"
+subtitle: "Taller Data Mining y uso de IA para la búsqueda y análisis de información · MGPP PUCP 2026-2"
+author: "Noam López Villanes"
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    theme: cosmo
+jupyter: python3
+execute:
+  warning: false
+---
+
+Antes de estimar cualquier cantidad conviene verificar la estructura y la calidad de la base. Este documento valida el extracto de ENAHO de abril–junio de 2026 (módulo 601 y cuestionario 01B2) que alimenta la Sesión 2 del taller. Las reglas de la validación son: los vacíos se conservan como `NaN` y **nunca se reemplazan por cero**; no se eliminan montos válidos, incluidos los ceros de hogares sin compras registradas; y las salidas usan las etiquetas **Compras alimentarias en 15 días** y **Monto mínimo mensual declarado**.
+
+# Instrucciones
+
+1. Leer `datos/diccionario_taller.md` y `datos/enaho_economia_2026.csv` con `pandas.read_csv`, conservando `conglomerado` como texto.
+2. Revisar duplicados por `id_hogar`, los meses presentes y las categorías de `area`.
+3. Cuantificar los faltantes en Compras alimentarias en 15 días y en Monto mínimo mensual declarado; revisar negativos y ceros válidos.
+4. No reemplazar faltantes por cero ni eliminar montos válidos.
+5. Reportar cuántos hogares hay y qué variables se necesitan para cada análisis, con los casos disponibles.
+
+# Lectura del diccionario y de la base
+
+```{python}
+from pathlib import Path
+import pandas as pd
+from IPython.display import display, HTML, Markdown
+from great_tables import GT
+
+diccionario = Path('datos/diccionario_taller.md').read_text(encoding='utf-8')
+display(Markdown('## ENAHO' + diccionario.split('## ENAHO')[1]))
+
+d = pd.read_csv('datos/enaho_economia_2026.csv', dtype={'conglomerado': str})
+LAB = {'compras_alimentos_15d': 'Compras alimentarias en 15 días',
+       'minimo_mensual': 'Monto mínimo mensual declarado'}
+
+def tabla(df, titulo, nota, decimales=2, enteras=()):
+    gt = GT(df).tab_header(title=titulo).tab_source_note(source_note=nota)
+    numericas = [c for c in df.select_dtypes(include='number').columns if c not in enteras]
+    if numericas:
+        gt = gt.fmt_number(columns=numericas, decimals=decimales, locale='es')
+    if enteras:
+        gt = gt.fmt_number(columns=list(enteras), decimals=0, locale='es')
+    display(HTML(gt.opt_row_striping().as_raw_html()))
+```
+
+# Estructura: hogares, meses y área
+
+```{python}
+estructura = pd.DataFrame([
+    {'Verificación': 'Filas (hogares)', 'Resultado': len(d)},
+    {'Verificación': 'Identificadores únicos (id_hogar)', 'Resultado': int(d.id_hogar.nunique())},
+    {'Verificación': 'Duplicados por id_hogar', 'Resultado': int(d.id_hogar.duplicated().sum())},
+    {'Verificación': 'Conglomerados distintos', 'Resultado': int(d.conglomerado.nunique())},
+])
+tabla(estructura, 'Estructura del archivo',
+      'ENAHO abril–junio de 2026. Unidad de análisis: hogar.', enteras=['Resultado'])
+
+meses = d.mes.value_counts().sort_index().rename_axis('Mes').reset_index(name='Hogares')
+areas = d.area.value_counts(dropna=False).rename_axis('Área').reset_index(name='Hogares')
+tabla(meses, 'Hogares por mes de entrevista',
+      'Se esperan los meses 4, 5 y 6 de 2026.', enteras=['Mes', 'Hogares'])
+tabla(areas, 'Hogares por área de residencia',
+      'ESTRATO 1 a 6 = Urbano; 7 y 8 = Rural.', enteras=['Hogares'])
+
+revisiones = pd.DataFrame([
+    {'Revisión': 'id_hogar sin duplicados', 'Cumple': bool(d.id_hogar.is_unique)},
+    {'Revisión': 'Meses exactamente {4, 5, 6}', 'Cumple': bool(set(d.mes.dropna()) == {4, 5, 6})},
+    {'Revisión': 'Área solo Urbano / Rural, sin vacíos',
+     'Cumple': bool(d.area.notna().all() and set(d.area) == {'Urbano', 'Rural'})},
+    {'Revisión': 'Año único 2026', 'Cumple': bool(set(d.anio.dropna()) == {2026})},
+])
+revisiones['Cumple'] = revisiones['Cumple'].map({True: 'Sí', False: 'Revisar'})
+tabla(revisiones, 'Revisiones de estructura',
+      'Cada fila contrasta una propiedad esperada del extracto con lo observado en el archivo.')
+```
+
+# Faltantes y validez de los montos
+
+```{python}
+filas = []
+for v, lab in LAB.items():
+    s = d[v]
+    filas.append({'Variable': lab,
+                  'Faltantes': int(s.isna().sum()),
+                  'Faltantes (%)': 100 * s.isna().mean(),
+                  'Negativos': int((s.dropna() < 0).sum()),
+                  'Ceros válidos': int((s == 0).sum()),
+                  'Mínimo (S/)': s.min(),
+                  'Máximo (S/)': s.max()})
+faltantes = pd.DataFrame(filas)
+tabla(faltantes, 'Faltantes y rangos observados',
+      'Los vacíos se conservan como NaN: no se imputan montos ni se excluyen valores válidos. '
+      'Los ceros en compras corresponden a hogares con respuesta al módulo y sin compras registradas.',
+      enteras=['Faltantes', 'Negativos', 'Ceros válidos'])
+
+m = d[['compras_alimentos_15d', 'minimo_mensual']].isna()
+patron = pd.DataFrame([
+    {'Patrón de faltantes': 'Solo Compras alimentarias en 15 días',
+     'Hogares': int((m.compras_alimentos_15d & ~m.minimo_mensual).sum())},
+    {'Patrón de faltantes': 'Solo Monto mínimo mensual declarado',
+     'Hogares': int((~m.compras_alimentos_15d & m.minimo_mensual).sum())},
+    {'Patrón de faltantes': 'Ambas variables faltantes',
+     'Hogares': int((m.compras_alimentos_15d & m.minimo_mensual).sum())},
+])
+tabla(patron, 'Cruce de faltantes entre las dos variables',
+      'El cruce explica por qué la muestra cambia según las variables que exige cada análisis.',
+      enteras=['Hogares'])
+
+display(Markdown(
+    f"`productos_alimentos` registra **{int(d.productos_alimentos.isna().sum())}** faltantes, "
+    f"los mismos hogares sin respuesta al módulo que `compras_alimentos_15d`. "
+    f"`area`, `mes` y `peso_hogar` están completos; el factor de expansión es siempre positivo."))
+```
+
+# Variables y casos disponibles por análisis
+
+```{python}
+corr = d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual'])
+matriz = d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual', 'productos_alimentos'])
+welch = d.dropna(subset=['compras_alimentos_15d', 'area'])
+ols = d.dropna(subset=['compras_alimentos_15d', 'minimo_mensual', 'area', 'mes'])
+
+analisis = pd.DataFrame([
+    {'Análisis': 'Correlación Pearson / Spearman',
+     'Variables requeridas': 'Compras alimentarias en 15 días + Monto mínimo mensual declarado',
+     'Casos disponibles': len(corr)},
+    {'Análisis': 'Matriz de correlaciones',
+     'Variables requeridas': 'Las anteriores + productos_alimentos',
+     'Casos disponibles': len(matriz)},
+    {'Análisis': 'Diferencia de medias (Welch, urbano − rural)',
+     'Variables requeridas': 'Compras alimentarias en 15 días + area',
+     'Casos disponibles': len(welch)},
+    {'Análisis': 'Regresión OLS con HC3 y sus diagnósticos',
+     'Variables requeridas': 'Compras alimentarias en 15 días + Monto mínimo mensual declarado + area + mes',
+     'Casos disponibles': len(ols)},
+])
+tabla(analisis, 'Variables necesarias y casos por análisis',
+      'Se usan casos disponibles por análisis y casos completos para la regresión. '
+      'Las cantidades cambian entre análisis porque los requisitos de variables difieren.',
+      enteras=['Casos disponibles'])
+
+display(Markdown(
+    f"El archivo contiene **{len(d):,} hogares**. La regresión excluye **{len(d) - len(ols):,}** "
+    f"hogares por información incompleta en sus variables. La comparación de medias usa "
+    f"**{len(welch):,}** registros disponibles: {int(welch.area.eq('Urbano').sum()):,} urbanos y "
+    f"{int(welch.area.eq('Rural').sum()):,} rurales. Ningún faltante fue reemplazado por cero "
+    "y ningún monto válido fue eliminado."))
+```
+
+# Notas metodológicas
+
+- El Monto mínimo mensual declarado es una valoración del informante, no un ingreso observado. Las Compras alimentarias en 15 días no equivalen al gasto total del hogar, al consumo valorizado ni al agregado oficial de bienestar.
+- Un cero en compras es un valor válido según el diccionario; un vacío significa información no disponible y se conserva como tal.
+- El Monto mínimo mensual declarado es el principal cuello de botella de la muestra: concentra más faltantes que las compras.
+- `peso_hogar` está disponible y completo, pero Pearson, Spearman, Welch y la regresión OLS son ejercicios clásicos sin ponderación ni ajuste por el diseño muestral. Sus valores p e intervalos no sostienen inferencia poblacional oficial.
+- Varios hogares comparten conglomerado, de modo que la independencia tampoco está garantizada. Los resultados se interpretan como asociaciones, sin atribución causal.
+
+# Reproducción
+
+Ejecute `quarto render validacion_enaho.qmd` desde la carpeta del proyecto. Las dependencias se listan en `requirements.txt`; el diccionario y `preparar_extractos.py` documentan la selección y las transformaciones del extracto.
