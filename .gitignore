@@ -1,0 +1,17 @@
+# Sistema y editor
+.DS_Store
+.Rhistory
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Salidas regenerables (python analisis_taller.py / quarto render)
+resultados/
+*.html
+
+# Quarto
+.quarto/
+*_cache/
+*_files/

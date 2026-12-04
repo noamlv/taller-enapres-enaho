@@ -1,0 +1,161 @@
+---
+title: "Servicios públicos y economía del hogar"
+subtitle: "Taller Data Mining y uso de IA para la búsqueda y análisis de información · MGPP PUCP 2026-2"
+author: "Noam López Villanes"
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    theme: cosmo
+jupyter: python3
+execute:
+  warning: false
+---
+
+Este laboratorio comienza con una instrucción a OpenCode y avanza hacia un informe reproducible. En la primera sesión exploraremos **servicios y conectividad con ENAPRES 2025**. En la segunda analizaremos **compras alimentarias y necesidades económicas con ENAHO, abril–junio de 2026**. Cada pareja desarrollará un único informe por sesión. Los gráficos de referencia amplían las opciones de presentación sin convertirse en tareas separadas.
+
+Los archivos son extractos de las bases del proyecto docente. El diccionario documenta las transformaciones. El código completo está en `analisis_taller.py`, que puede inspeccionarse y modificarse con OpenCode. Los originales permanecen intactos.
+
+```{python}
+from pathlib import Path
+import json
+from IPython.display import display, HTML, Image, Markdown
+from analisis_taller import sesion1, sesion2
+
+salidas = Path("resultados")
+def ver_tabla(nombre):
+    display(HTML((salidas / f"{nombre}.html").read_text()))
+def ver_grafico(nombre):
+    display(Image(filename=str(salidas / f"{nombre}.png")))
+```
+
+# Sesión 1 · Descriptivos con ENAPRES
+
+## Primera instrucción y revisión de los datos
+
+Desde el inicio, abra la carpeta Laboratorio en OpenCode y pida que lea el diccionario y el CSV de ENAPRES. Solicite un plan breve de análisis antes de autorizar cambios. La primera salida será una tabla descriptiva con nombres comprensibles. La interpretación debe referirse a hogares y distinguir las variables de servicios de las características de la vivienda.
+
+Trabajamos con 40 810 hogares del capítulo 100E. Los porcentajes de servicios, el histograma y las comparaciones territoriales usan el factor de expansión de hogares. Las cajas y el resumen numérico muestran la distribución de registros sin ponderar y así lo indican. Las estimaciones puntuales del ejercicio no sustituyen una publicación oficial ni incorporan intervalos del diseño muestral.
+
+```{python}
+s1 = sesion1()
+ver_tabla("s1_servicios")
+ver_tabla("s1_resumen")
+```
+
+## Comparar acceso a servicios
+
+Las barras horizontales permiten comparar servicios con una escala común. La electricidad de red, el desagüe de red y la conexión a internet representan condiciones diferentes del hogar. Ninguna de estas variables, por sí sola, mide la calidad o continuidad del servicio.
+
+```{python}
+ver_grafico("s1_barras")
+ver_grafico("s1_apiladas")
+display(Markdown(f"La conexión a internet alcanza **{s1['internet_urbano']:.1f} %** en el área urbana y **{s1['internet_rural']:.1f} %** en el área rural, según el cálculo ponderado de este extracto. La comparación describe una brecha de acceso, sin atribuir sus causas."))
+```
+
+## Examinar distribuciones
+
+El histograma muestra dónde se concentran los hogares según el número de habitaciones. El diagrama de cajas añade una comparación de mediana y dispersión entre áreas. Las observaciones extremas se conservan: una cifra poco frecuente exige revisar su significado antes de descartarla. La cantidad de habitaciones no permite medir hacinamiento sin información adicional sobre cuántas personas ocupan la vivienda.
+
+```{python}
+ver_grafico("s1_histograma")
+ver_grafico("s1_cajas")
+```
+
+## Explorar el territorio
+
+El mapa usa una geometría departamental ya disponible en el proyecto y enlaza los 25 ámbitos mediante nombres normalizados. Callao se mantiene separado de Lima. La escala de 0 a 100 % facilita comparar territorios. El mapa ilustra la distribución espacial; el gráfico de puntos permite leer mejor los valores y el mapa de calor compara varios servicios simultáneamente.
+
+Un mapa coroplético da más superficie visual a territorios extensos. Por eso conviene acompañarlo con la tabla y el gráfico de puntos. Los porcentajes departamentales se presentan sin intervalos de precisión y no deben convertirse en un ranking concluyente de desempeño institucional.
+
+```{python}
+ver_grafico("s1_mapa")
+ver_grafico("s1_ranking")
+ver_grafico("s1_calor")
+ver_tabla("s1_departamentos")
+```
+
+## Un único producto de la sesión
+
+Cada pareja guardará un informe breve con tablas descriptivas, tres visualizaciones de tipos distintos —incluido el mapa— y dos hallazgos comentados. Puede partir del código de referencia y pedir a OpenCode que mejore etiquetas o estilos. Los siete gráficos disponibles constituyen un repertorio de apoyo, no siete actividades obligatorias.
+
+# Sesión 2 · Inferencia y regresión con ENAHO
+
+## Una nueva pregunta sobre economía del hogar
+
+¿Cómo se relaciona el monto mínimo mensual que un hogar declara necesitar para vivir con sus compras alimentarias registradas en los últimos 15 días? ¿Difieren las compras entre áreas urbana y rural? ¿Qué asociaciones permanecen al incluir varias variables en una regresión?
+
+El extracto contiene 7 801 hogares de abril–junio de 2026. Las compras alimentarias suman los montos de compra del módulo 601 en productos detallados, excluyendo los códigos agregados y los alimentos para animales. Incluyen bebidas y alimentos preparados contemplados en el módulo. **No equivalen al gasto total del hogar, al consumo valorizado ni al indicador oficial de bienestar.** El monto mínimo mensual es una apreciación del informante y no un ingreso observado. Los períodos de las dos variables son distintos y se indican en cada eje.
+
+Las pruebas de Pearson, Spearman y Welch se usan como ejercicios clásicos, sin ajuste por el diseño muestral. Sus valores p no permiten sostener inferencia poblacional de una encuesta compleja. La regresión sigue el mismo alcance didáctico.
+
+```{python}
+s2 = sesion2()
+display(Markdown(f"El modelo utiliza **{s2['n_modelo']:,} casos completos** y excluye **{s2['excluidos_modelo']:,}** por información incompleta en sus variables. La comparación de medias usa los registros disponibles para esa comparación. Por ello, las cantidades de casos pueden cambiar entre análisis."))
+```
+
+## Correlación y diagrama de dispersión
+
+Pearson resume la relación lineal entre dos variables numéricas; Spearman resume su asociación por rangos. Antes de interpretar el coeficiente, examine forma, dispersión y observaciones extremas. Una correlación no identifica un mecanismo causal. Tampoco una relación débil implica que ambas variables carezcan de relevancia pública.
+
+```{python}
+ver_grafico("s2_dispersion")
+ver_grafico("s2_correlaciones")
+ver_tabla("s2_correlacion")
+display(Markdown(f"En los casos completos, Pearson es **{s2['pearson']:.3f}** y Spearman **{s2['spearman']:.3f}**. Ambos describen la asociación en estos registros. La matriz añade el número de productos alimentarios consumidos u obtenidos; ese conteo no es un índice validado de calidad de dieta."))
+```
+
+## Diferencias de medias
+
+La prueba de Welch contrasta la igualdad de dos medias sin exigir varianzas iguales. Aquí el orden de la diferencia es **urbano menos rural**. Examine el valor en soles y su intervalo antes de resumir el valor p. La diferencia no demuestra que residir en un área cause un determinado nivel de compras; composición del hogar, precios y otras condiciones podrían intervenir.
+
+```{python}
+ver_grafico("s2_violin")
+ver_grafico("s2_intervalos")
+ver_tabla("s2_medias")
+ver_tabla("s2_welch")
+display(Markdown(f"La media observada es **S/ {s2['media_urbana']:.1f}** en el área urbana y **S/ {s2['media_rural']:.1f}** en la rural. La diferencia sin ajustar es **S/ {s2['diferencia']:.1f}** en compras de 15 días. Son medias del archivo, no estimaciones oficiales de gasto."))
+```
+
+## Regresión lineal con varios predictores
+
+La respuesta es el monto de compras alimentarias de 15 días. Los predictores son el mínimo mensual declarado en unidades de S/ 1 000, el área urbana y el mes de entrevista. Las referencias son área rural y abril. Una regresión múltiple permite describir asociaciones condicionales; la especificación no incorpora todas las diferencias relevantes entre hogares.
+
+El modelo usa mínimos cuadrados ordinarios y errores estándar robustos HC3. HC3 modifica el cálculo de la incertidumbre ante heterocedasticidad, pero no cambia los coeficientes ni resuelve una especificación inadecuada o la dependencia entre hogares.
+
+```{python}
+ver_tabla("s2_regresion")
+ver_grafico("s2_coeficientes")
+display(Markdown(f"En el OLS, S/ 1 000 adicionales de mínimo mensual declarado se asocian con **S/ {s2['beta_minimo']:.1f}** adicionales de compras de 15 días, a igual área y mes. El R² es **{s2['r2']:.3f}**. Estas asociaciones no equivalen a efectos causales ni evalúan capacidad predictiva en nuevos datos."))
+```
+
+## Revisión de supuestos y casos influyentes
+
+En residuos frente a valores ajustados, una curvatura persistente sugiere revisar la forma funcional. Una dispersión que cambia con el ajuste sugiere heterocedasticidad. RESET y Koenker–Breusch–Pagan complementan la inspección visual como señales didácticas, no como una certificación de validez. El Q–Q ayuda a observar desviaciones en las colas; la normalidad no es un requisito para calcular OLS.
+
+El VIF muestra cuánto aumenta la varianza clásica de cada coeficiente por su relación lineal con los demás predictores. Un residuo grande no implica necesariamente influencia: la distancia de Cook combina la discrepancia con la posición del caso en el espacio de predictores. La comparación sin el caso de mayor Cook ilustra cuánto cambia el coeficiente del mínimo mensual. El resultado principal no elimina ese hogar.
+
+La autocorrelación temporal exige una secuencia con significado. Aquí cada fila corresponde a un hogar distinto: ni el orden del CSV ni ordenar por mes convierten el archivo en una serie de tiempo. No corresponde aplicar Durbin–Watson a esas filas. Hogares del mismo conglomerado pueden compartir condiciones, de modo que la independencia tampoco se da por probada.
+
+```{python}
+ver_grafico("s2_diagnosticos")
+ver_tabla("s2_vif")
+ver_tabla("s2_revision")
+```
+
+## Un único producto de la sesión
+
+Cada pareja guardará un informe con la correlación y su dispersión, una diferencia de medias y una regresión comentada. Elegirá tres gráficos para comunicar sus resultados. El informe registrará el prompt, el código revisado y una limitación metodológica. El código y el HTML de referencia permiten mantener el ritmo si un equipo tiene dificultades de instalación.
+
+# Fuentes y reproducción
+
+- INEI, microdatos ENAPRES 2025, capítulo 100E, y ENAHO 2026, módulo 601 y cuestionario 01B2. Archivos locales del proyecto `Encuesta`. El diccionario y `preparar_extractos.py` documentan la selección y las transformaciones.
+- Geometría `peru_departamentos.geojson` del proyecto docente. Uso ilustrativo, sin carácter de delimitación oficial.
+- [SciPy: correlación de Pearson](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html) y [prueba t de dos muestras](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ttest_ind.html).
+- [statsmodels: modelos lineales](https://www.statsmodels.org/stable/regression.html) y [diagnósticos de regresión](https://www.statsmodels.org/stable/diagnostic.html).
+- [OpenCode](https://opencode.ai/docs/), [Quarto con Python](https://quarto.org/docs/computations/python.html) y [Great Tables](https://posit-dev.github.io/great-tables/).
+
+Ejecute `python analisis_taller.py` para regenerar las salidas o `quarto render analisis_enapres_enaho.qmd` para reconstruir este informe. El entorno y sus dependencias se describen en `LEEME.md`.

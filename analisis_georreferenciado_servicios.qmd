@@ -1,0 +1,447 @@
+---
+title: "Acceso a servicios: análisis georreferenciado departamental"
+subtitle: "Electricidad de red, desagüe de red e internet · ENAPRES 2025"
+author: "Noam López Villanes"
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    theme: cosmo
+jupyter: python3
+execute:
+  warning: false
+---
+
+Este informe extiende la sesión 1 del taller con un análisis **georreferenciado** del acceso a servicios a nivel departamental. Además de los mapas coropléticos y los perfiles territoriales, incorpora estadística espacial exploratoria: **I de Moran global** con prueba de permutaciones, sensibilidad a la matriz de pesos vecindad y **clusters locales (LISA)** exploratorios.
+
+El alcance es didáctico. Los porcentajes se ponderan con el factor de expansión de hogares, pero **no incorporan intervalos de precisión del diseño muestral complejo**. Los ejercicios espaciales usan 25 unidades departamentales y pesos de vecindad construidos por k vecinos más cercanos; sus resultados describen patrones en este extracto y no constituyen inferencia oficial ni evidencia causal. Callao se mantiene como ámbito separado de Lima, según la geometría del proyecto docente.
+
+```{python}
+#| label: preparacion
+from pathlib import Path
+import json
+import unicodedata
+import numpy as np
+import pandas as pd
+import matplotlib
+import matplotlib.pyplot as plt
+from matplotlib.patches import Polygon, Patch
+from matplotlib.collections import PatchCollection
+from matplotlib.colors import ListedColormap, BoundaryNorm
+from scipy import stats
+from IPython.display import display, HTML, Markdown
+from great_tables import GT
+
+AZUL, VERDE, ORO = '#12345a', '#187f83', '#d69a35'
+plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 11,
+    'axes.spines.top': False, 'axes.spines.right': False,
+    'axes.labelcolor': AZUL, 'text.color': AZUL, 'axes.titleweight': 'bold',
+    'figure.facecolor': 'white', 'savefig.facecolor': 'white', 'axes.titlesize': 14})
+
+def normalizar(s):
+    return ''.join(c for c in unicodedata.normalize('NFD', s.lower()) if c.isalpha())
+
+def pct_ponderado(df, var):
+    sub = df.loc[df[var].notna() & df.peso_hogar.gt(0)]
+    if len(sub) == 0:
+        return np.nan
+    return 100 * np.average(sub[var], weights=sub.peso_hogar)
+
+def tabla(df, titulo, nota, dec=1):
+    gt = GT(df).tab_header(title=titulo).tab_source_note(source_note=nota)
+    num = df.select_dtypes(include='number').columns.tolist()
+    if num:
+        gt = gt.fmt_number(columns=num, decimals=dec, locale='es')
+    display(HTML(gt.opt_row_striping()
+        .tab_options(table_font_names=['Georgia', 'serif'], table_width='100%')
+        .as_raw_html()))
+
+NOTA_MAPA = ('ENAPRES 2025, capítulo 100E. Porcentajes ponderados con el factor de hogares.\n'
+             'Geometría del proyecto docente, uso ilustrativo. Sin intervalos de precisión.')
+```
+
+## Datos y validación del enlace geográfico
+
+Se trabaja con los 40 810 hogares del extracto de ENAPRES 2025 (capítulo 100E). El porcentaje de cada servicio en cada departamento es la media ponderada del indicador binario con `peso_hogar`; los vacíos se excluyen del cálculo, nunca se tratan como respuesta negativa. El GeoJSON departamental se enlaza por nombre normalizado y se valida que los 25 ámbitos coincidan exactamente una vez.
+
+```{python}
+#| label: datos
+d = pd.read_csv('datos/enapres_servicios_2025.csv', dtype={'departamento_codigo': str})
+assert d.id_hogar.is_unique and len(d) == 40810
+
+geo = json.loads(Path('datos/peru_departamentos.geojson').read_text())
+assert len(geo['features']) == 25
+
+servicios = {'electricidad': 'Electricidad de red',
+             'desague_red': 'Desagüe de red',
+             'internet': 'Internet en el hogar'}
+
+filas = []
+for nom, g in d.groupby('departamento'):
+    pu = pct_ponderado(g[g.area.eq('Urbano')], 'internet')
+    pr = pct_ponderado(g[g.area.eq('Rural')], 'internet')
+    filas.append({'Departamento': nom,
+                  **{et: pct_ponderado(g, v) for v, et in servicios.items()},
+                  'Brecha internet (pp)': pu - pr,
+                  'Hogares observados': len(g)})
+dept = pd.DataFrame(filas)
+dept['Índice de acceso'] = dept[list(servicios.values())].mean(axis=1)
+
+claves_datos = set(dept.Departamento.map(normalizar))
+claves_geo = {normalizar(f['properties']['nom']) for f in geo['features']}
+assert claves_datos == claves_geo and len(claves_geo) == 25
+
+dept_norm = dept.set_index(dept.Departamento.map(normalizar))
+tabla(dept.sort_values('Índice de acceso', ascending=False).reset_index(drop=True),
+      'Acceso a servicios por departamento',
+      'Porcentajes ponderados. Brecha = internet urbano menos rural, en puntos porcentuales. '
+      'El índice es el promedio simple de los tres servicios (medida didáctica, no oficial).', 1)
+```
+
+La brecha de internet resta el porcentaje rural del urbano dentro de cada departamento. Un valor positivo indica mayor conectividad urbana; su magnitud no mide la calidad del servicio ni explica sus causas. El **índice de acceso** promedia los tres porcentajes con igual peso: es un resumen descriptivo útil para ordenar territorios, no un indicador validado ni una medición de bienestar.
+
+## Mapas coropléticos de los tres servicios
+
+Cada mapa usa la misma escala de 0 a 100 % para que los tres servicios sean comparables entre sí. Un coroplético da más superficie visual a los territorios extensos: conviene leerlo junto con la tabla y los gráficos de puntos, y no convertirlo en un ranking concluyente de desempeño institucional.
+
+```{python}
+#| label: geometria
+def anillos(geom):
+    polys = geom['coordinates'] if geom['type'] == 'MultiPolygon' else [geom['coordinates']]
+    return [p[0] for p in polys]
+
+def area_anillo(ring):
+    xy = np.asarray(ring, dtype=float)
+    x, y = xy[:, 0], xy[:, 1]
+    return 0.5 * np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y)
+
+def centroide(ring):
+    xy = np.asarray(ring, dtype=float)
+    x, y = xy[:, 0], xy[:, 1]
+    cruce = x * np.roll(y, -1) - np.roll(x, -1) * y
+    a = 0.5 * cruce.sum()
+    return np.array([np.sum((x + np.roll(x, -1)) * cruce) / (6 * a),
+                     np.sum((y + np.roll(y, -1)) * cruce) / (6 * a)])
+
+parches, n_anillos, nombres_geo, centros = [], [], [], {}
+for f in geo['features']:
+    rings = anillos(f['geometry'])
+    nom = normalizar(f['properties']['nom'])
+    nombres_geo.append(nom)
+    n_anillos.append(len(rings))
+    mayor = rings[int(np.argmax([abs(area_anillo(r)) for r in rings]))]
+    centros[nom] = centroide(mayor)
+    for r in rings:
+        parches.append(Polygon(r, closed=True))
+
+def mapa(valores_por_clave, titulo, nota=NOTA_MAPA):
+    fig, ax = plt.subplots(figsize=(7.2, 7.8))
+    cols = np.repeat([valores_por_clave[n] for n in nombres_geo], n_anillos)
+    pc = PatchCollection(parches, cmap='YlGnBu', edgecolor='white', linewidth=.7)
+    pc.set_array(cols)
+    pc.set_clim(0, 100)
+    ax.add_collection(pc)
+    ax.autoscale_view()
+    ax.set_aspect(1 / np.cos(np.deg2rad(-9)))
+    ax.axis('off')
+    ax.set_title(titulo, loc='left')
+    fig.colorbar(pc, ax=ax, fraction=.035, pad=.02, label='Hogares (%)', shrink=.65)
+    fig.text(.02, .015, nota, fontsize=8.5, color='#505b66', ha='left')
+    fig.tight_layout(rect=(0, .06, 1, 1))
+    plt.show()
+```
+
+```{python}
+#| label: mapa-electricidad
+vals = {n: dept_norm.loc[n, 'Electricidad de red'] for n in nombres_geo}
+mapa(vals, 'Electricidad de red pública\nENAPRES 2025')
+```
+
+```{python}
+#| label: mapa-desague
+vals = {n: dept_norm.loc[n, 'Desagüe de red'] for n in nombres_geo}
+mapa(vals, 'Desagüe conectado a red pública\nENAPRES 2025')
+```
+
+```{python}
+#| label: mapa-internet
+vals = {n: dept_norm.loc[n, 'Internet en el hogar'] for n in nombres_geo}
+mapa(vals, 'Hogares con conexión a internet\nENAPRES 2025')
+```
+
+La electricidad de red y el desagüe de red representan condiciones distintas de la vivienda y de la infraestructura sanitaria; la conexión a internet resume el acceso a conectividad del hogar. Ninguna variable, por sí sola, mide calidad o continuidad del servicio. Los tres mapas comparten escala, pero las diferencias entre servicios no deben leerse como una jerarquía de importancia.
+
+## Perfiles territoriales y ordenamiento
+
+El mapa de calor compara los tres servicios simultáneamente en los 25 ámbitos, ordenados por el índice de acceso. El gráfico de puntos permite leer con precisión los valores del índice y la brecha de internet, evitando la distorsión visual de superficie del coroplético.
+
+```{python}
+#| label: calor
+orden = dept.sort_values('Índice de acceso', ascending=False)
+vals = orden[list(servicios.values())].to_numpy()
+fig, ax = plt.subplots(figsize=(8.5, 9))
+im = ax.imshow(vals, aspect='auto', vmin=0, vmax=100, cmap='YlGnBu')
+ax.set(yticks=range(len(orden)), yticklabels=orden.Departamento,
+       xticks=range(3), xticklabels=['Electricidad', 'Desagüe', 'Internet'],
+       title='Perfiles territoriales de servicios')
+for i in range(vals.shape[0]):
+    for j in range(vals.shape[1]):
+        ax.text(j, i, f'{vals[i, j]:.0f}', ha='center', va='center', fontsize=9,
+                color='white' if vals[i, j] > 60 else AZUL)
+fig.colorbar(im, ax=ax, label='Hogares (%)', shrink=.7)
+fig.text(.02, .015, NOTA_MAPA, fontsize=8.5, color='#505b66')
+fig.tight_layout(rect=(0, .05, 1, 1))
+plt.show()
+```
+
+```{python}
+#| label: ranking-indice
+r = dept.sort_values('Índice de acceso')
+fig, ax = plt.subplots(figsize=(9, 8.5))
+ax.hlines(r.Departamento, 0, r['Índice de acceso'], color='#c6d7e5', lw=2)
+ax.scatter(r['Índice de acceso'], r.Departamento, s=35, color=VERDE)
+for _, f in r.iterrows():
+    ax.annotate(f'{f["Índice de acceso"]:.1f}', (f['Índice de acceso'], f.Departamento),
+                xytext=(6, 0), textcoords='offset points', va='center', fontsize=9)
+ax.set(xlim=(0, 105), xlabel='Índice de acceso (promedio simple de los tres servicios, %)',
+       title='Ordenamiento territorial por acceso a servicios')
+fig.text(.02, .015, 'Índice didáctico de promedio simple, sin ponderación por población ni validación oficial.',
+         fontsize=8.5, color='#505b66')
+fig.tight_layout(rect=(0, .05, 1, 1))
+plt.show()
+```
+
+```{python}
+#| label: brecha
+b = dept.sort_values('Brecha internet (pp)')
+fig, ax = plt.subplots(figsize=(9, 8.5))
+colores = [ORO if v < 0 else VERDE for v in b['Brecha internet (pp)']]
+ax.hlines(b.Departamento, 0, b['Brecha internet (pp)'], color='#c6d7e5', lw=2)
+ax.scatter(b['Brecha internet (pp)'], b.Departamento, s=35, color=colores)
+ax.axvline(0, color='#677483', lw=1)
+for _, f in b.iterrows():
+    ax.annotate(f'{f["Brecha internet (pp)"]:.1f}', (f['Brecha internet (pp)'], f.Departamento),
+                xytext=(6, 0), textcoords='offset points', va='center', fontsize=9)
+ax.set(xlabel='Brecha de internet: urbano menos rural (puntos porcentuales)',
+       title='Brecha urbano–rural de conectividad por departamento')
+fig.text(.02, .015, 'Porcentajes ponderados por área dentro de cada departamento. La brecha describe acceso, no sus causas.',
+         fontsize=8.5, color='#505b66')
+fig.tight_layout(rect=(0, .05, 1, 1))
+plt.show()
+```
+
+## Autocorrelación espacial: ¿los territorios se parecen a sus vecinos?
+
+Un mapa sugiere patrones, pero no los cuantifica. La **I de Moran global** resume si los valores de un servicio tienden a parecerse entre territorios vecinos (autocorrelación positiva), a dispersarse (negativa) o a distribuirse al azar. Con 25 unidades y sin intervalos de diseño muestral, el ejercicio es exploratorio.
+
+**Pesos de vecindad.** Se calcula el centroide de la geometría principal de cada departamento y se define como vecino a los **k = 4 centroides más cercanos** (distancia euclidiana aproximada, corregida por la latitud media). La matriz se estandariza por filas. La elección de k es arbitraria y forma parte del ejercicio: otros k razonables pueden cambiar los resultados. Callao, de superficie pequeña, queda así enlazado con Lima y los ámbitos próximos.
+
+```{python}
+#| label: pesos
+n = len(nombres_geo)
+xy = np.array([centros[nom] for nom in nombres_geo])
+lat0 = np.mean(xy[:, 1])
+P = np.column_stack([xy[:, 0] * np.cos(np.deg2rad(lat0)), xy[:, 1]])
+D = np.linalg.norm(P[:, None, :] - P[None, :, :], axis=-1)
+np.fill_diagonal(D, np.inf)
+
+def pesos_k(k):
+    W = np.zeros((n, n))
+    for i in range(n):
+        W[i, np.argsort(D[i])[:k]] = 1 / k
+    return W
+
+W = pesos_k(4)
+B = 999
+
+def moran_global(x, W, B=999, semilla=2025):
+    rng = np.random.default_rng(semilla)
+    z = x - x.mean()
+    I = float((z @ (W @ z)) / (z @ z))
+    nulos = np.empty(B)
+    for b in range(B):
+        zp = rng.permutation(z)
+        nulos[b] = (zp @ (W @ zp)) / (zp @ zp)
+    p = (1 + np.sum(nulos >= I)) / (1 + B)
+    return I, float(p)
+
+variables = list(servicios.values()) + ['Índice de acceso']
+filas = []
+for var in variables:
+    x = np.array([dept_norm.loc[nom, var] for nom in nombres_geo])
+    I, p = moran_global(x, W)
+    filas.append({'Variable': var, 'I de Moran': I,
+                  'p (permutaciones)': p, 'Esperanza bajo azar': -1 / (n - 1)})
+tabla(pd.DataFrame(filas), 'Autocorrelación espacial global (k = 4 vecinos)',
+      f'{B} permutaciones, alternativa de autocorrelación positiva. '
+      'Ejercicio exploratorio con 25 unidades, sin ajuste por diseño muestral.', 4)
+```
+
+Una I positiva y significativa indicaría que departamentos con valores altos tienden a rodearse de valores altos (y lo mismo para los bajos): **agrupamiento espacial**. El valor esperado bajo distribución aleatoria es −1/(n−1) ≈ −0.042, no cero. La prueba de permutaciones reordena los valores entre los 25 territorios y compara la I observada con esa distribución de referencia.
+
+Con k = 4, **ningún servicio muestra autocorrelación significativa al 5 %**: los mapas sugieren gradientes, pero este contraste no los confirma como agrupamiento. Como la matriz de pesos es una decisión del analista, el siguiente cuadro repite el ejercicio con varios k.
+
+```{python}
+#| label: sensibilidad
+ks = [3, 4, 5, 6, 8]
+filas = []
+for var in variables:
+    x = np.array([dept_norm.loc[nom, var] for nom in nombres_geo])
+    fila = {'Variable': var}
+    for k in ks:
+        I, p = moran_global(x, pesos_k(k))
+        fila[f'k = {k}'] = f'{I:.3f}  (p = {p:.3f})'
+    filas.append(fila)
+tabla(pd.DataFrame(filas), 'Sensibilidad de la I de Moran al número de vecinos',
+      f'Celdas: I de Moran y p de permutaciones ({B} permutaciones, alternativa positiva). '
+      'Especificaciones exploratorias; la señal no es robusta a la elección de k.', 3)
+```
+
+La señal más clara aparece en **electricidad de red con k = 3** (I ≈ 0.24; p ≈ 0.02): con vecindades más estrechas, los departamentos con mayor cobertura eléctrica tienden a agruparse. Con k mayores la señal se diluye, y ni el desagüe ni el internet muestran agrupamiento significativo en ninguna especificación. Esto ilustra una lección central del análisis espacial: **los resultados dependen de la matriz de pesos** y deben reportarse con su sensibilidad, no como un hecho único.
+
+### Dispersión de Moran y clusters locales de electricidad
+
+Dado que la señal global aparece en electricidad con k = 3, se explora su descomposición local **bajo esa especificación**. La elección es posterior a ver los resultados globales, por lo que este apartado es exploratorio y sus hallazgos deben tomarse como señales frágiles, no como confirmaciones.
+
+La dispersión de Moran grafica el valor estandarizado de cada departamento contra el promedio de sus vecinos (rezago espacial). La **I de Moran local (LISA)** señala qué unidades contribuyen de forma significativa: clusters **alto–alto (HH)**, **bajo–bajo (LL)** y atípicos espaciales **alto–bajo (HL)** y **bajo–alto (LH)**, con permutaciones condicionales.
+
+```{python}
+#| label: lisa
+W3 = pesos_k(3)
+rng = np.random.default_rng(2025)
+x = np.array([dept_norm.loc[nom, 'Electricidad de red'] for nom in nombres_geo])
+z = x - x.mean()
+m2 = (z @ z) / n
+rezago = W3 @ z
+Ii = z * rezago / m2
+
+p_local = np.empty(n)
+for i in range(n):
+    otros = np.delete(np.arange(n), i)
+    perms = np.array([rng.permutation(otros) for _ in range(B)])
+    lp = z[perms] @ W3[i, otros]
+    Ii_perm = z[i] * lp / m2
+    p_local[i] = (1 + np.sum(np.abs(Ii_perm) >= abs(Ii[i]))) / (1 + B)
+
+etiquetas = ['HH (alto–alto)', 'LL (bajo–bajo)', 'HL (alto–bajo)', 'LH (bajo–alto)', 'No significativo']
+clases = []
+for i in range(n):
+    if p_local[i] > 0.05:
+        clases.append(4)
+    elif z[i] > 0 and rezago[i] > 0:
+        clases.append(0)
+    elif z[i] < 0 and rezago[i] < 0:
+        clases.append(1)
+    elif z[i] > 0:
+        clases.append(2)
+    else:
+        clases.append(3)
+clases = np.array(clases)
+
+dept_lisa = pd.DataFrame({'Departamento': [dept_norm.loc[nom, 'Departamento'] for nom in nombres_geo],
+                          'Electricidad (%)': x, 'I local': Ii, 'p (permutaciones)': p_local,
+                          'Clase': [etiquetas[c] for c in clases]})
+sig = dept_lisa[dept_lisa.Clase.ne('No significativo')].sort_values('I local', ascending=False)
+if len(sig):
+    tabla(sig.reset_index(drop=True), 'Clusters y atípicos espaciales de electricidad (k = 3, p ≤ 0,05)',
+          f'LISA con {B} permutaciones condicionales. '
+          f'{int((clases == 4).sum())} de 25 ámbitos no significativos. '
+          'Especificación elegida tras ver la señal global; sin corrección por comparaciones múltiples.', 4)
+else:
+    display(Markdown('Ningún ámbito resulta significativo al 5 % con estos pesos y permutaciones.'))
+```
+
+```{python}
+#| label: dispersion-moran
+zs = z / z.std()
+lag_s = W @ zs
+paleta = ['#d73027', '#4575b4', '#fdae61', '#abd9e9', '#d9d9d9']
+fig, ax = plt.subplots(figsize=(8.5, 6.5))
+ax.scatter(zs, lag_s, s=55, color=[paleta[c] for c in clases],
+           edgecolor=AZUL, linewidth=.5, zorder=3)
+for i, nom in enumerate(nombres_geo):
+    ax.annotate(dept_norm.loc[nom, 'Departamento'], (zs[i], lag_s[i]),
+                xytext=(5, 4), textcoords='offset points', fontsize=8)
+ax.axhline(0, color='#677483', lw=1)
+ax.axvline(0, color='#677483', lw=1)
+ax.set(xlabel='Electricidad estandarizada (z)', ylabel='Rezago espacial (promedio de vecinos, z)',
+       title='Dispersión de Moran: electricidad de red (k = 3)')
+leyenda = [Patch(facecolor=paleta[c], edgecolor=AZUL, label=etiquetas[c]) for c in range(5)]
+ax.legend(handles=leyenda, loc='upper left', fontsize=8, frameon=False)
+fig.text(.02, .015, 'Colores según LISA (p ≤ 0,05, permutaciones condicionales). Pesos k = 3 estandarizados por filas.',
+         fontsize=8.5, color='#505b66')
+fig.tight_layout(rect=(0, .05, 1, 1))
+plt.show()
+```
+
+```{python}
+#| label: mapa-lisa
+fig, ax = plt.subplots(figsize=(7.2, 7.8))
+cols = np.repeat(clases, n_anillos)
+pc = PatchCollection(parches, cmap=ListedColormap(paleta),
+                     norm=BoundaryNorm(np.arange(-.5, 5.5, 1), 5),
+                     edgecolor='white', linewidth=.7)
+pc.set_array(cols)
+ax.add_collection(pc)
+ax.autoscale_view()
+ax.set_aspect(1 / np.cos(np.deg2rad(-9)))
+ax.axis('off')
+ax.set_title('Clusters locales de electricidad de red\nENAPRES 2025', loc='left')
+leyenda = [Patch(facecolor=paleta[c], edgecolor='white', label=etiquetas[c]) for c in range(5)]
+ax.legend(handles=leyenda, loc='lower left', fontsize=8, frameon=False)
+fig.text(.02, .015, 'LISA con pesos k = 3 y permutaciones condicionales (p ≤ 0,05).\n'
+         'Especificación exploratoria elegida tras ver la señal global; sin corrección por comparaciones múltiples.',
+         fontsize=8.5, color='#505b66')
+fig.tight_layout(rect=(0, .07, 1, 1))
+plt.show()
+```
+
+Bajo esta especificación, el único ámbito significativo es **Puno, como cluster alto–alto (HH)**: su cobertura eléctrica alta se rodea de vecinos también altos. El resto de territorios no alcanza significancia local. Con 25 unidades, 25 pruebas simultáneas y una especificación elegida después de ver los resultados globales, este hallazgo es una señal para explorar —por ejemplo, contrastarlo con otras matrices de pesos o con datos censales—, no una certeza cartográfica. Para internet y desagüe, estos ejercicios no detectan agrupamiento espacial significativo en ninguna de las vecindades probadas.
+
+## Asociación entre servicios en el plano departamental
+
+¿Los departamentos con más electricidad también tienen más internet? La correlación de Spearman entre los 25 porcentajes departamentales resume esa asociación **ecológica**: describe relaciones entre territorios, no entre hogares, y no debe trasladarse al nivel individual (falacia ecológica).
+
+```{python}
+#| label: correlacion-territorial
+cs = dept[list(servicios.values())].corr(method='spearman')
+cs.index.name = 'Servicio'
+tabla(cs.reset_index(), 'Correlación de Spearman entre servicios (25 departamentos)',
+      'Asociación ecológica entre porcentajes departamentales ponderados. '
+      'No describe relaciones al nivel del hogar ni implica causalidad.', 3)
+
+fig, ax = plt.subplots(figsize=(8.5, 6.5))
+ax.scatter(dept['Electricidad de red'], dept['Internet en el hogar'], s=50, color=VERDE,
+           edgecolor=AZUL, linewidth=.5, zorder=3)
+for _, f in dept.iterrows():
+    ax.annotate(f.Departamento, (f['Electricidad de red'], f['Internet en el hogar']),
+                xytext=(5, 4), textcoords='offset points', fontsize=8)
+rho, p_rho = stats.spearmanr(dept['Electricidad de red'], dept['Internet en el hogar'])
+ax.set(xlabel='Electricidad de red (%)', ylabel='Internet en el hogar (%)',
+       title=f'Electricidad e internet por departamento (Spearman = {rho:.2f})')
+fig.text(.02, .015, 'Cada punto es un departamento (porcentajes ponderados). Asociación ecológica, sin inferencia al nivel del hogar.',
+         fontsize=8.5, color='#505b66')
+fig.tight_layout(rect=(0, .05, 1, 1))
+plt.show()
+```
+
+## Limitaciones
+
+1. **Diseño muestral.** Los porcentajes ponderan con el factor de hogares, pero no se calculan errores estándar ni intervalos que incorporen conglomeración y estratificación. Las diferencias entre departamentos y los estadísticos espaciales deben leerse como descriptivos del extracto.
+2. **Unidades pequeñas y pesos arbitrarios.** La I de Moran y LISA usan 25 unidades y vecindad k-NN sobre centroides. La señal de electricidad solo aparece con k = 3 y se diluye con otros k; el LISA se eligió tras ver esa señal. No hay corrección por comparaciones múltiples. Los resultados espaciales son exploratorios y sensibles a la especificación.
+3. **Geometría ilustrativa.** El GeoJSON es del proyecto docente, sin carácter de delimitación oficial; Callao se mantiene separado de Lima y no se pintan faltantes como cero.
+4. **Índice sintético.** El promedio simple de los tres servicios es una herramienta didáctica de ordenamiento, no un indicador validado de bienestar ni de desempeño institucional.
+5. **Asociación, no causalidad.** Ni la correlación ecológica ni los clusters espaciales identifican mecanismos causales; la composición de los hogares, los precios y la infraestructura pueden intervenir.
+
+## Fuentes y reproducción
+
+- INEI, microdatos ENAPRES 2025, capítulo 100E. Extracto local `datos/enapres_servicios_2025.csv`; diccionario en `datos/diccionario_taller.md`.
+- Geometría `datos/peru_departamentos.geojson` del proyecto docente. Uso ilustrativo.
+- [SciPy: correlación de Spearman](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.spearmanr.html).
+- [Anselin, L. (1995). Local Indicators of Spatial Association — LISA](https://doi.org/10.1111/j.1538-4632.1995.tb00338.x), como referencia del estadístico local.
+- [Quarto con Python](https://quarto.org/docs/computations/python.html) y [Great Tables](https://posit-dev.github.io/great-tables/).
+
+Este documento es autocontenido: ejecute `quarto render analisis_georreferenciado_servicios.qmd` desde esta carpeta con el entorno del taller activo (`requirements.txt`) para reconstruir todas las tablas y figuras.

@@ -1,0 +1,7 @@
+pandas>=2.2,<4
+scipy>=1.13,<2
+statsmodels>=0.14.4,<1
+matplotlib>=3.8,<4
+jupyter>=1,<2
+great-tables>=1.1,<2
+pyreadstat>=1.2,<2
